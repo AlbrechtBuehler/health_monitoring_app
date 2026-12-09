@@ -554,7 +554,7 @@
 /*STATE-ANFANG*/
 var STATE = { updated:"", patient:{}, domain:{}, weight:{points:[]}, body:{points:[]},
   glucose:{days:[],slots:[],slotType:{},th:{}}, bloodpressure:{points:[]},
-  restingHr:{points:[]}, lab:{params:[],panels:[]}, history:{events:[]}, meds:{liste:[]}, termine:[] };
+  restingHr:{points:[]}, lab:{params:[],panels:[]}, ecg:{records:[]}, history:{events:[]}, meds:{liste:[]}, termine:[] };
 /*STATE-ENDE*/
 
 /* Ein Zeitraum JE KENNZAHL, nicht einer fuer alle. Das Gewicht startet auf «alles»: vier
@@ -1424,15 +1424,18 @@ function bild(reihen, opt){
      weicht damit die mittlere und nie eine der beiden Grenzen. Das ist die Regel, nach
      der weggelassen wird - nicht der Zufall, und nie durch kleinere Schrift. */
   var isos=alle.map(function(p){return p.iso;}).sort();
+  /* opt.datum: ueber Jahre (EKG) traegt die Marke das Jahr - «05.11.» allein liesse
+     offen, welches. Ohne opt.datum bleibt alles wie bisher. */
+  var dfm = opt.datum || dm;
   var gesetzt=[];
   [0,1,0.5].forEach(function(f){
-    var iso=isos[Math.round(f*(isos.length-1))], x=X(iso), halb=dm(iso).length*zA/2;
+    var iso=isos[Math.round(f*(isos.length-1))], x=X(iso), halb=dfm(iso).length*zA/2;
     var a=x-halb, b=x+halb;
     if(gesetzt.some(function(g){ return b>g.a-4 && a<g.b+4; })) return;
     gesetzt.push({f:f, iso:iso, x:x, a:a, b:b});
   });
   gesetzt.sort(function(a,b){ return a.f-b.f; }).forEach(function(g){
-    h += '<text x="'+g.x.toFixed(1)+'" y="'+yDatum.toFixed(1)+'" text-anchor="middle" fill="var(--faint)" font-size="'+fsA+'" font-family="var(--mono)">'+dm(g.iso)+'</text>'; });
+    h += '<text x="'+g.x.toFixed(1)+'" y="'+yDatum.toFixed(1)+'" text-anchor="middle" fill="var(--faint)" font-size="'+fsA+'" font-family="var(--mono)">'+dfm(g.iso)+'</text>'; });
   var bruecken=0;
   reihen.forEach(function(r){
     function XY(p){ return X(p.iso).toFixed(1)+","+Y(p.v).toFixed(1); }
@@ -1453,7 +1456,7 @@ function bild(reihen, opt){
       /* Ein Wert unter der Nachweisgrenze (p.lt) steht hohl an der Grenze: die Messung
          gibt es, die Zahl liegt irgendwo darunter. */
       h += '<circle cx="'+X(p.iso).toFixed(1)+'" cy="'+Y(p.v).toFixed(1)+'" r="'+(r.r||2.6)+'" '
-        + (p.lt ? 'fill="var(--bg)" stroke="'+r.farbe+'" stroke-width="1.4"' : 'fill="'+r.farbe+'"')+'></circle>'; });
+        + ((p.lt||p.hohl) ? 'fill="var(--bg)" stroke="'+r.farbe+'" stroke-width="1.4"' : 'fill="'+r.farbe+'"')+'></circle>'; });
   });
   /* Merkzettel: eine Trefferflaeche je Tag, halber Weg zum Nachbarn. Was der Zettel
      zeigt, steht in der Reihe selbst - so muss die Ansicht nichts nachschlagen.
@@ -1954,10 +1957,12 @@ function aktenKacheln(){
   var meds = (STATE.meds&&STATE.meds.liste)||[], M = STATE.meds||{};
   var pL = PA.slice().sort(function(a,b){ return a.date<b.date?-1:1; })[PA.length-1];
   var jahre = EV.map(function(e){ return String(e.date||"").slice(0,4); }).filter(Boolean).sort();
-  var RT = rohTage();
+  var RT = rohTage(), EK = ekgRecs();
   var B = [
     {k:"labor",   n:"Labor", z:PA.length, e:PA.length===1?"Blatt":"Blätter",
      u:pL ? "zuoberst "+dmy(pL.date) : "noch keines"},
+    {k:"ekg",     n:"EKG", z:EK.length, e:EK.length===1?"Aufnahme":"Aufnahmen",
+     u:EK.length ? "zuletzt "+dmy(EK[0].date) : "noch keine"},
     {k:"history", n:"Krankengeschichte", z:EV.length, e:EV.length===1?"Eintrag":"Einträge",
      u:jahre.length ? jahre[0]+" – "+jahre[jahre.length-1] : "noch keiner"},
     {k:"meds",    n:"Medikation", z:meds.length, e:meds.length===1?"Präparat":"Präparate",
@@ -2755,7 +2760,7 @@ function schalter(items){
    einer Akte zur naechsten mit dem Wegfall des Deckblatts laenger geworden statt kuerzer:
    Labor · × · Wand · Leistenkachel Medikation. Jetzt ist es ein Klick, und von der Wand
    aus ebenfalls einer. */
-var AKTEN_BEREICHE = [ {k:"labor",t:"Labor"}, {k:"history",t:"Krankengeschichte"},
+var AKTEN_BEREICHE = [ {k:"labor",t:"Labor"}, {k:"ekg",t:"EKG"}, {k:"history",t:"Krankengeschichte"},
   {k:"meds",t:"Medikation"}, {k:"roh",t:"Rohdaten"} ];
 function bereichsReiter(aktiv){
   if(FROZEN) return "";
@@ -2768,6 +2773,7 @@ function zeichneAkten(){
   /* Ohne gewaehlten Bereich das Labor: es ist der Bereich mit den meisten Blaettern und
      der einzige mit einer Reihe ueber die Jahre. Eine Auswahlseite davor gibt es seit
      dem 06.09.2026 nicht mehr. */
+  if(UI.akte==="ekg")     return akteEkg();
   if(UI.akte==="history") return akteHistory();
   if(UI.akte==="meds")    return akteMeds();
   if(UI.akte==="roh")     return akteRoh();
@@ -3223,6 +3229,195 @@ function laborEdit(){
         n===i, 'data-blatt="'+n+'"'); }).join("") });
 }
 
+/* ══ EKG ═════════════════════════════════════════════════════════════════════════
+   Eigener Bereich seit dem 09.12.2026 (Albrecht: «Wo finde ich die EKGs?»). Vorher
+   standen die EKG von 2018 als Ereignis in der Krankengeschichte, mit allen Zahlen im
+   Notiztext - lesbar, aber nicht vergleichbar. Die Frage an ein EKG-Archiv ist dieselbe
+   wie ans Labor: wie hat sich ein Wert ueber die Jahre bewegt. Hier ist das das QTc.
+   Drei Dinge sind Absicht:
+   - In der Datei stehen die Messwerte des AUSDRUCKS (Puls, RR, PQ, QRS, QT) und der
+     QTc-Wert, den Geraet oder Bericht selbst nennt (qtcGeraet). Bazett und Fridericia
+     rechnet die App: eine Formel ist Allgemeinwissen, kein Befund. So rechnen alle
+     Aufnahmen gleich, egal welches Geraet sie gedruckt hat.
+   - Beide Formeln stehen nebeneinander. Bazett ist die Formel der meisten Geraete und
+     rechnet bei schnellem Puls zu hoch; bei einem Puls ueber 90 macht das schnell
+     30 ms und mehr aus. Fridericia ist die hellere Linie, Bazett die blassere.
+   - Die Grenzen (Band bis 450 ms, Linie bei 500 ms) gelten fuer Maenner und sind
+     Allgemeinwissen. Die Erklaerung urteilt nicht: «kann», nie «ist». In der Arztkopie
+     steht keine Erklaerung, die Fachperson braucht sie nicht. */
+var EKG_GRENZE = 450, EKG_DEUTLICH = 500;
+function ekgRecs(){
+  return (((STATE.ecg||{}).records)||[]).slice().sort(function(a,b){
+    var x = (a.date||"")+(a.time||""), y = (b.date||"")+(b.time||"");
+    return x<y?1:(x>y?-1:0); });
+}
+/* RR in ms: aufgedruckt, sonst aus dem Puls. Ohne beides keine Rechnung. */
+function ekgRr(r){ return r.rr ? +r.rr : (r.hr ? 60000/(+r.hr) : null); }
+function ekgBazett(r){ var rr = ekgRr(r); return (r.qt && rr) ? +r.qt/Math.sqrt(rr/1000) : null; }
+function ekgFrid(r){ var rr = ekgRr(r); return (r.qt && rr) ? +r.qt/Math.cbrt(rr/1000) : null; }
+function ekgFarbe(v){ return v==null ? "" : (v>EKG_DEUTLICH ? "var(--high)" : (v>EKG_GRENZE ? "var(--warn)" : "")); }
+function ekgMs(v){ return v==null ? "—" : String(Math.round(v)); }
+function ekgName(r){ return dmy(r.date)+(r.time?" · "+r.time:""); }
+
+function ekgInfoBox(){
+  if(FROZEN) return "";
+  return '<div class="info-frei"><div class="bz-info">'
+    + '<p><b>QT</b> · Die Zeit von Beginn der Kammererregung bis zum Ende der Rückbildung, also wie lange das Herz '
+    +   'für einen Schlag elektrisch braucht. Sie wird kürzer, je schneller das Herz schlägt.</p>'
+    + '<p><b>QTc</b> · Das QT auf einen Puls von 60 umgerechnet, damit sich Aufnahmen mit verschiedenem Puls vergleichen lassen. '
+    +   'Dafür gibt es mehrere Formeln.</p>'
+    + '<p><b>Bazett</b> · Die älteste und auf den meisten Geräten voreingestellte Formel. Sie rechnet bei schnellem Puls '
+    +   '(über rund 90) zu hoch und bei langsamem zu tief.</p>'
+    + '<p><b>Fridericia</b> · Gilt über verschiedene Pulsbereiche als genauer und wird bei schnellem Puls oft vorgezogen.</p>'
+    + '<p><b>Grenzen bei Männern</b> · Bis 450 ms gilt das QTc als unauffällig (grünes Band). Darüber gilt es als verlängert, '
+    +   'manche Quellen sprechen bis rund 480 ms von grenzwertig. Über 500 ms (rote Linie) gilt es als deutlich verlängert; ab dort '
+    +   'kann das Risiko für Herzrhythmusstörungen steigen. Ein verlängertes QT kann viele Ursachen haben, '
+    +   'z. B. Medikamente, tiefes Kalium oder Magnesium, eine frühere Herzkrankheit oder Veranlagung.</p>'
+    + '<p><b>PQ</b> · Die Überleitung vom Vorhof zur Kammer. Ab rund 200 ms nennt die Software «AV-Block 1. Grades».</p>'
+    + '<div class="if-fuss">Allgemeine Erklärung. Was Deine Werte bedeuten, beurteilt die Ärztin.</div>'
+    + '</div></div>';
+}
+
+function ekgBild(R){
+  var auf = R.slice().reverse();
+  var F = [], B = [];
+  auf.forEach(function(r){
+    var f = ekgFrid(r), b = ekgBazett(r);
+    if(f!=null) F.push({iso:r.date, v:f, r:r});
+    /* Ohne QT (Bericht 2014) steht nur der Wert des Berichts da - hohl, weil die Formel
+       nicht genannt ist und sich nichts nachrechnen laesst. */
+    if(b!=null) B.push({iso:r.date, v:b, r:r});
+    else if(r.qtcGeraet) B.push({iso:r.date, v:+r.qtcGeraet, r:r, hohl:true});
+  });
+  if(!F.length && !B.length) return '<div class="bildtext">Noch keine Aufnahme mit QT-Wert.</div>';
+  var le = auf[auf.length-1], lf = ekgFrid(le), lb = ekgBazett(le);
+  var text = "Helle, kräftige Linie: QTc nach Fridericia, dünne graue Linie: nach Bazett, beide aus QT und RR gerechnet. "
+    + "Das grüne Band reicht bis 450 ms, die rote Linie liegt bei 500 ms."
+    + (B.some(function(p){ return p.hohl; }) ? " Hohler Punkt: QTc laut Bericht, ohne QT und ohne genannte Formel." : "")
+    + (lf!=null ? " Zuletzt am "+dmy(le.date)+": Fridericia "+ekgMs(lf)+" ms, Bazett "+ekgMs(lb)+" ms bei Puls "+le.hr+"." : "");
+  return bild([
+      {pts:F, farbe:"var(--akzent)", r:3.4, dick:2.6, name:"Fridericia", dez:0},
+      {pts:B, farbe:"var(--faint)", r:2.4, dick:1.4, deckkraft:.8, name:"Bazett", dez:0}
+    ], {dez:0, einheit:"ms", zone:[350, EKG_GRENZE],
+      linien:[{v:EKG_DEUTLICH, label:"500", farbe:"var(--high)", blass:true}],
+      schwellen:{voll:400}, textZeigen:true, text:text, datum:dmy,
+      sub:function(p){ return "Fridericia · Puls "+(p.r&&p.r.hr||"—"); }});
+}
+
+function ekgTabelle(R){
+  return '<div class="scroll"><table class="akten-tabelle"><thead><tr>'
+    + '<th>Datum</th><th style="text-align:left">Ort</th><th>Puls</th><th>RR</th><th>PQ</th><th>QRS</th><th>QT</th>'
+    + '<th>QTc Gerät</th><th>Bazett</th><th>Fridericia</th></tr></thead><tbody>'
+    + R.map(function(r, i){
+        var b = ekgBazett(r), f = ekgFrid(r);
+        var zelle = function(v){ var c = ekgFarbe(v); return '<td'+(c?' style="color:'+c+';font-weight:620"':'')+'>'+ekgMs(v)+'</td>'; };
+        return '<tr><td>'+(FROZEN?esc(ekgName(r)):'<button data-wahl="'+i+'" style="border:none;background:none;padding:0;font:inherit;color:var(--ink);cursor:pointer;white-space:nowrap;border-bottom:1px solid var(--line)">'+esc(ekgName(r))+'</button>')+'</td>'
+          + '<td style="text-align:left;color:var(--muted)">'+esc(r.source||"")+'</td>'
+          + '<td>'+(r.hr||"—")+'</td>'
+          + '<td style="color:var(--faint)">'+(r.rr?r.rr:(r.hr?"≈"+Math.round(60000/r.hr):"—"))+'</td>'
+          + '<td>'+(r.pq||"—")+'</td><td>'+(r.qrs||"—")+'</td><td>'+(r.qt||"—")+'</td>'
+          + '<td style="color:var(--faint)">'+(r.qtcGeraet||"—")+(r.qtcMethode&&r.qtcMethode!=="Bazett"?"*":"")+'</td>'
+          + zelle(b) + zelle(f) + '</tr>'; }).join("")
+    + '</tbody></table></div>'
+    + '<div class="bildtext">Alle Zeiten in Millisekunden. RR mit ≈ ist aus dem Puls gerechnet, weil der Ausdruck es nicht nennt. '
+    + '«QTc Gerät» ist der Wert auf dem Ausdruck'+(R.some(function(r){ return r.qtcMethode && r.qtcMethode!=="Bazett"; })?' (* Formel nicht angegeben)':'')+'. '
+    + 'Gelb heisst über 450 ms, rot über 500 ms.</div>';
+}
+
+function ekgEinzeln(r){
+  var b = ekgBazett(r), f = ekgFrid(r), rr = ekgRr(r);
+  function z(l, v, u, farbe){
+    return '<div class="bz-row"><div>'+esc(l)+'</div><div class="w"'+(farbe?' style="color:'+farbe+'"':'')+'>'+v+'</div>'
+      + '<div class="r">'+esc(u||"")+'</div></div>'; }
+  var h = '<div class="blatt">'
+    + '<div class="bz-row grp"><div>Messwerte des Ausdrucks</div><div></div><div></div></div>'
+    + z("Puls", r.hr||"—", "/min")
+    + z("RR", r.rr ? r.rr : (rr?"≈ "+Math.round(rr):"—"), r.rr ? "ms" : "ms, aus dem Puls")
+    + (r.p ? z("P", r.p, "ms") : "")
+    + z("PQ", r.pq||"—", "ms", r.pq>=200 ? "var(--warn)" : "")
+    + z("QRS", r.qrs||"—", "ms")
+    + z("QT", r.qt||"—", "ms")
+    + z("QTc laut Gerät", r.qtcGeraet||"—", "ms · "+(r.qtcMethode||"Formel nicht angegeben"))
+    + '<div class="bz-row grp"><div>Nachgerechnet</div><div></div><div></div></div>'
+    + z("QTc nach Bazett", ekgMs(b), "ms", ekgFarbe(b))
+    + z("QTc nach Fridericia", ekgMs(f), "ms", ekgFarbe(f))
+    + '</div>';
+  if(r.befund) h += '<div class="blatt-notiz" style="white-space:normal"><b>Befund der Software / des Berichts</b> · '+esc(r.befund)+'</div>';
+  if(r.note && zeigeNotizen()) h += '<div class="blatt-notiz" style="white-space:normal"><b>Notiz</b> · '+esc(r.note)+'</div>';
+  return h + docsBlock(r.docs);
+}
+
+function akteEkg(){
+  if(UI.edit==="ekg") return ekgEdit();
+  var R = ekgRecs();
+  if(!R.length) return aktenRahmen({k:"ekg", bereich:"EKG", titel:"Noch keine EKG",
+    aktion:editKnopf("ekg"),
+    links:'<p class="satz">Sobald eine Aufnahme erfasst ist, steht sie hier. Mit ✎ lässt sich die erste von Hand anlegen.</p>'});
+  var w = (UI.wahl!=null && UI.wahl!=="alle" && isFinite(+UI.wahl)) ? Math.min(+UI.wahl, R.length-1) : null;
+  var liste = lz("QTc-Verlauf", String(R.length), w==null, 'data-wahl="alle"')
+    + R.map(function(r, i){
+        return lz(ekgName(r), (r.docs&&r.docs.length?"PDF ":"")+(ekgFrid(r)!=null?ekgMs(ekgFrid(r)):"·"),
+          w===i, 'data-wahl="'+i+'"'); }).join("");
+  if(w==null){
+    UI.blatt = 0;
+    var alt = R[R.length-1], neu = R[0];
+    return aktenRahmen({ k:"ekg", bereich:"EKG", titel:"QTc über die Jahre",
+      untertitel:zahl(R.length,"Aufnahme","Aufnahmen")+" · "+dmy(alt.date)+" → "+dmy(neu.date),
+      aktion:editKnopf("ekg"),
+      links: ekgBild(R) + ekgTabelle(R) + ekgInfoBox(),
+      listeKopf:zahl(R.length,"Aufnahme","Aufnahmen"), liste:liste });
+  }
+  var r = R[w];
+  UI.blatt = w;
+  return aktenRahmen({ k:"ekg", bereich:"EKG", titel:"Ruhe-EKG "+dmy(r.date),
+    untertitel:(r.source||"Ort nicht vermerkt")+(r.time?" · "+r.time:""),
+    aktion:editKnopf("ekg"),
+    links: ekgEinzeln(r) + ekgInfoBox(),
+    listeKopf:zahl(R.length,"Aufnahme","Aufnahmen"), liste:liste });
+}
+
+/* Eine Aufnahme von Hand erfassen oder berichtigen - wie ein Laborblatt: eine Aufnahme
+   ist ein Dokument, Datum, Ort und Werte gehoeren zusammen. Die Reihenfolge ist die des
+   Lesens (juengste oben), damit ✎ nach einem Klick auf die dritte Zeile die dritte oeffnet. */
+var EKG_FELDER = [ {k:"hr",t:"Puls /min"}, {k:"rr",t:"RR ms"}, {k:"p",t:"P ms"}, {k:"pq",t:"PQ ms"},
+  {k:"qrs",t:"QRS ms"}, {k:"qt",t:"QT ms"}, {k:"qtcGeraet",t:"QTc Gerät ms"} ];
+function ekgBlatt(){
+  var L = arbeit().liste;
+  if(!L.length) L.push(AKTEN_EDIT.ekg.neu());
+  var i = (typeof UI.blatt === "number" && UI.blatt >= 0) ? Math.min(UI.blatt, L.length-1) : 0;
+  UI.blatt = i;
+  return L[i];
+}
+function ekgEdit(){
+  var L = arbeit().liste, r = ekgBlatt(), i = UI.blatt;
+  function feld(k, t, ph, span){
+    return '<div class="feld"'+(span?' style="grid-column:span '+span+'"':'')+'><div class="lbl">'+esc(t)+'</div>'
+      + '<input type="text" data-ekg="'+k+'" value="'+(r[k]!=null?esc(kf(r[k])):"")+'" placeholder="'+esc(ph||"")+'"></div>'; }
+  return aktenRahmen({ k:"ekg", bereich:"EKG", titel:"Aufnahme bearbeiten",
+    untertitel:"Änderungen gehen erst beim Speichern in die Datei.",
+    aktion:editAktion(),
+    links:'<div class="maske"><div class="felder" style="margin-bottom:6px">'
+      + feld("date","Datum","2026-11-05") + feld("time","Uhrzeit","08:15") + feld("source","Ort","Praxis, Spital…", 2)
+      + '</div><div class="felder" style="margin-bottom:6px">'
+      + EKG_FELDER.map(function(f){ return feld(f.k, f.t, ""); }).join("")
+      + feld("qtcMethode","Formel Gerät","Bazett")
+      + '</div>'
+      + '<div class="feld" style="margin-bottom:6px"><div class="lbl">Befund der Software / des Berichts</div>'
+      +   '<textarea class="notiz" data-ekg="befund" placeholder="z. B. Sinusrhythmus, QT-Verbreiterung">'+esc(r.befund||"")+'</textarea></div>'
+      + '<div class="feld" style="margin-bottom:6px"><div class="lbl">Notiz</div>'
+      +   '<textarea class="notiz" data-ekg="note" placeholder="Was die Ärztin dazu gesagt hat">'+esc(r.note||"")+'</textarea></div>'
+      + '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:16px">'
+      +   '<button class="btn" id="ekgPlus" style="color:var(--akzent)">+ Aufnahme</button>'
+      +   (L.length>1?'<button class="btn" id="ekgWeg" style="color:var(--high)">Diese Aufnahme entfernen</button>':'')
+      + '</div>'
+      + '<div class="bildtext">Einzutragen ist, was auf dem Ausdruck steht. Bazett und Fridericia rechnet MOPP+ selbst aus '
+      + 'QT und RR; fehlt RR, aus dem Puls. Ein leeres Feld wird nicht gespeichert. Eine Aufnahme ohne Datum wird beim Speichern '
+      + 'verworfen; angehängte Dokumente bleiben erhalten.</div></div>',
+    listeKopf:zahl(L.length,"Aufnahme","Aufnahmen"),
+    liste: L.map(function(x,n){
+      return lz(x.date?ekgName(x):"ohne Datum", x.qt?String(x.qt):"·", n===i, 'data-blatt="'+n+'"'); }).join("") });
+}
+
 var HIS_ART = {op:"Eingriff", labor:"Labor", diag:"Diagnose", ereignis:"Ereignis", befund:"Befund", start:"Start"};
 function akteHistory(){
   if(UI.edit==="history") return historyEdit();
@@ -3253,7 +3448,12 @@ function akteHistory(){
         + '<h4>'+esc(e.title)+'<span class="kind">'+esc((e.kind&&HIS_ART[e.kind])||"Eintrag")+'</span></h4>'
         + (e.note?'<p>'+esc(e.note)+'</p>':'')
         + (e.learning?'<div class="lern">'+esc(e.learning)+'</div>':'')
-        + docsAm(e.docs)+'</div></div>'; }).join(""),
+        + docsAm(e.docs)
+        /* Ein Eintrag kann auf einen Bereich zeigen, in dem seine Zahlen stehen (link).
+           Seit dem 09.12.2026 die EKG von 2018: die Messwerte stehen im EKG-Bereich, hier
+           nur noch der Termin - zwei Orte fuer dieselben Zahlen liefen auseinander. */
+        + (e.link==="ekg" && ekgRecs().length ? '<button class="btn" data-akte="ekg" style="margin-top:8px;font-size:13px;padding:5px 11px">EKG-Bereich öffnen →</button>' : '')
+        +'</div></div>'; }).join(""),
     listeKopf:zahl(jahre.length,"Jahr","Jahre"),
     liste: lz("Alle Jahre", String(E.length), alleJ, 'data-wahl="alle"')
       + jahre.map(function(x){
@@ -3333,6 +3533,22 @@ var AKTEN_EDIT = {
         if(q.note!=null){ q.note = String(q.note).trim(); if(!q.note) delete q.note; }
         return q;
       }).sort(function(a,b){ return a.date<b.date?1:-1; });
+    }
+  },
+  ekg: {
+    wort:["Aufnahme","Aufnahmen"],
+    holen:function(){ return { liste:ekgRecs(), kopf:{} }; },
+    neu:function(){ return {date:isoVon(new Date(heuteMs())), source:"", qtcMethode:"Bazett"}; },
+    gueltig:function(r){ return String(r.date||"").trim()!==""; },
+    /* Aufsteigend in die Datei, wie die Aufnahmen entstanden sind. Leere Textfelder fallen weg. */
+    sichern:function(N,A){
+      N.ecg = N.ecg||{};
+      N.ecg.records = A.liste.map(function(r){
+        var q = JSON.parse(JSON.stringify(r));
+        Object.keys(q).forEach(function(k){ if(q[k]===null || q[k]===undefined || (typeof q[k]==="string" && !q[k].trim())) delete q[k];
+          else if(typeof q[k]==="string") q[k] = q[k].trim(); });
+        return q;
+      }).sort(function(a,b){ var x=(a.date||"")+(a.time||""), y=(b.date||"")+(b.time||""); return x<y?-1:(x>y?1:0); });
     }
   },
   history: {
@@ -4188,7 +4404,7 @@ async function speichern(){
    zweite Darstellung, die veralten koennte. Der Verbinden-Dialog wird entfernt: ein
    Token hat in einer Datei, die aus dem Haus geht, nichts verloren. */
 var EXP_BEREICHE = [ {k:"gewicht",t:"Gewicht"}, {k:"bz",t:"Blutzucker"}, {k:"bd",t:"Blutdruck"},
-  {k:"rp",t:"Ruhepuls"}, {k:"labor",t:"Labor"}, {k:"history",t:"Krankengeschichte"}, {k:"meds",t:"Medikation"},
+  {k:"rp",t:"Ruhepuls"}, {k:"labor",t:"Labor"}, {k:"ekg",t:"EKG"}, {k:"history",t:"Krankengeschichte"}, {k:"meds",t:"Medikation"},
   {k:"stamm",t:"Diagnosen und Stammdaten"} ];
 var EXP_AN = {};
 EXP_BEREICHE.forEach(function(b){ EXP_AN[b.k]=true; });
@@ -4241,6 +4457,7 @@ var EXP_TEILE = {
   /* mVoll ist der Plural OHNE «von»: «29 Blätter» statt «3 von 29 Blättern». Diese beiden
      Bereiche kappt der Zeitraum nicht mehr, also steht dort nie ein Dativ. */
   labor:[ {q:function(){ return (STATE.lab||{}).panels; }, feld:"date", e:"Blatt", m:"Blättern", mVoll:"Blätter"} ],
+  ekg:[ {q:function(){ return (STATE.ecg||{}).records; }, feld:"date", e:"Aufnahme", m:"Aufnahmen", mVoll:"Aufnahmen"} ],
   history:[ {q:function(){ return (STATE.history||{}).events; }, feld:"date", e:"Eintrag", m:"Einträgen", mVoll:"Einträge"} ],
   meds:[],
   stamm:[]
@@ -4293,7 +4510,7 @@ function exportModal(){
        Einschränkung auf alles. Der Bezug steht im Genitiv, wie ihn fensterLang liefert -
        «was der letzten Woche erfasst wurde» ist kein Satz. */
     + '<div class="bildtext">'+(gekappt
-        ? esc("Die Kopie enthält die Messungen "+fensterLang(f)+". Diagnosen, Labor, "
+        ? esc("Die Kopie enthält die Messungen "+fensterLang(f)+". Diagnosen, Labor, EKG, "
             + "Krankengeschichte und Medikation gehen immer vollständig mit — sie sind die "
             + "Akte, kein Verlauf. Unter jedem Bereich steht, wie viel das ist.")
         : "Ohne Einschränkung geht der ganze Bestand mit. Unter jedem Bereich steht, wie viel das ist.")+'</div>'
@@ -4333,6 +4550,7 @@ function exportZustand(){
   if(!EXP_AN.bd) S.bloodpressure.points=[];
   if(!EXP_AN.rp && S.restingHr) S.restingHr.points=[];
   if(!EXP_AN.labor) S.lab={params:[],panels:[]};
+  if(!EXP_AN.ekg) S.ecg={records:[]};
   if(!EXP_AN.history) S.history={events:[]};
   if(!EXP_AN.meds) S.meds={liste:[]};
   if(!EXP_AN.stamm) S.patient={};
@@ -4370,7 +4588,7 @@ function exportZustand(){
       text:fensterLang({k:"fix", von:fz.von||null, bis:fz.bis||null}) } };
   if(!EXP_DOCS){
     var putzen = function(arr){ (arr||[]).forEach(function(x){ if(x.docs) delete x.docs; }); };
-    putzen(S.history.events); putzen(S.lab.panels);
+    putzen(S.history.events); putzen(S.lab.panels); if(S.ecg) putzen(S.ecg.records);
   }
   /* Notizen aus allen drei Reihen entfernen, nicht bloss aus einer: sie stehen am
      Gewichtspunkt, am Blutzuckertag UND an dessen Einzelwerten und an jeder
@@ -4388,6 +4606,8 @@ function exportZustand(){
     /* Seit dem 22.11.2026 auch die Notizen am Labor, je Blatt und je Wert. Die Blatt-Notiz
        ging vorher immer mit - unsichtbar, aber im Dateitext. */
     (S.lab.panels||[]).forEach(function(p){ delete p.note; delete p.notes; });
+    /* Die Notiz an einer EKG-Aufnahme ebenso; der Befund der Software bleibt - er steht auf dem Ausdruck. */
+    ((S.ecg||{}).records||[]).forEach(function(r){ delete r.note; });
   }
   return S;
 }
@@ -4661,6 +4881,8 @@ document.addEventListener("click", function(e){
   if(t.id==="hisPlus"){ arbeit().liste.unshift(AKTEN_EDIT.history.neu()); zeichne(); return; }
   if(t.dataset.hisweg!==undefined){ arbeit().liste.splice(+t.dataset.hisweg, 1); zeichne(); return; }
   if(t.id==="labPlus"){ arbeit().liste.unshift(AKTEN_EDIT.labor.neu()); UI.blatt = 0; zeichne(); return; }
+  if(t.id==="ekgPlus"){ arbeit().liste.unshift(AKTEN_EDIT.ekg.neu()); UI.blatt = 0; zeichne(); return; }
+  if(t.id==="ekgWeg"){ arbeit().liste.splice(UI.blatt, 1); UI.blatt = 0; zeichne(); return; }
   if(t.id==="labWeg"){ arbeit().liste.splice(UI.blatt, 1); UI.blatt = 0; zeichne(); return; }
   if(t.dataset.sch){ UI.bzView = t.dataset.sch; zeichne(); return; }
   /* Der Zeitraum haengt an DIESER Kennzahl, nicht an der Seite: wer den Blutzucker auf
@@ -4745,6 +4967,12 @@ document.addEventListener("input", function(e){
   if(i.dataset.medkopf){ arbeit().kopf[i.dataset.medkopf] = i.value; return; }
   if(i.dataset.his!==undefined){ arbeit().liste[+i.dataset.his][i.dataset.f] = i.value; return; }
   if(i.dataset.labkopf){ laborBlatt()[i.dataset.labkopf] = i.value; return; }
+  /* EKG: die Zahlfelder als Zahl, ein leeres Feld heisst «nicht auf dem Ausdruck». */
+  if(i.dataset.ekg){
+    var er = ekgBlatt(), ek = i.dataset.ekg;
+    if(EKG_FELDER.some(function(f){ return f.k===ek; })){ var ev = num(i.value); if(ev==null) delete er[ek]; else er[ek] = ev; }
+    else er[ek] = i.value;
+    return; }
   /* Ein leeres Wertfeld heisst «nicht gemessen», nicht «null»: der Schluessel verschwindet
      aus dem Blatt. Stuende dort eine 0, faerbte das Blatt sie beim naechsten Oeffnen als
      Wert unter dem Referenzbereich - blau, und frei erfunden. */
