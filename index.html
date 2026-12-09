@@ -1450,7 +1450,10 @@ function bild(reihen, opt){
        darf keine Messung fehlen, also nie punkte:false an einer echten Reihe. */
     if(r.punkte===false) return;
     (r.pts||[]).forEach(function(p){ if(p.v==null) return;
-      h += '<circle cx="'+X(p.iso).toFixed(1)+'" cy="'+Y(p.v).toFixed(1)+'" r="'+(r.r||2.6)+'" fill="'+r.farbe+'"></circle>'; });
+      /* Ein Wert unter der Nachweisgrenze (p.lt) steht hohl an der Grenze: die Messung
+         gibt es, die Zahl liegt irgendwo darunter. */
+      h += '<circle cx="'+X(p.iso).toFixed(1)+'" cy="'+Y(p.v).toFixed(1)+'" r="'+(r.r||2.6)+'" '
+        + (p.lt ? 'fill="var(--bg)" stroke="'+r.farbe+'" stroke-width="1.4"' : 'fill="'+r.farbe+'"')+'></circle>'; });
   });
   /* Merkzettel: eine Trefferflaeche je Tag, halber Weg zum Nachbarn. Was der Zettel
      zeigt, steht in der Reihe selbst - so muss die Ansicht nichts nachschlagen.
@@ -1475,7 +1478,7 @@ function bild(reihen, opt){
       var vs = g.pts.map(function(x){ return x.v; });
       var dez = g.r.dez==null ? (opt.dez==null?1:opt.dez) : g.r.dez;
       var m = mittel(vs);
-      if(vs.length===1) return {txt:nf(m,dez), breit:false};
+      if(vs.length===1) return {txt:(g.pts[0].lt?"< ":"")+nf(m,dez), breit:false};
       var mn2=Math.min.apply(null,vs), mx2=Math.max.apply(null,vs);
       var breit = m ? (mx2-mn2)/Math.abs(m) > 0.08 : false;
       return {txt:(vs.length>1?"Ø ":"")+nf(m,dez), breit:breit,
@@ -2973,8 +2976,14 @@ var LAB_INFO = {
   bmr:{k:"Grundumsatz", was:"Wie viel Energie der Körper pro Tag in völliger Ruhe verbraucht, geschätzt aus Gewicht, Grösse, Alter und Muskeln."}
 };
 
+/* Erklaerung zu einem Wert: aus LAB_INFO (Allgemeinwissen im Code) oder, fuer Werte, die
+   nur in der privaten Datei stehen sollen, aus lab.params[].info ({k, was, hoch, tief}).
+   So verraet das oeffentliche App-Repo nicht, welche Spezialwerte gemessen wurden. */
+function labInfo(key){ if(LAB_INFO[key]) return LAB_INFO[key];
+  var pa = ((STATE.lab||{}).params||[]).filter(function(x){ return x.key===key; })[0];
+  return pa && pa.info || null; }
 /* Klartext zu einem Wert und zu einer Gruppe. In der Arztkopie leer (FROZEN). */
-function labKlar(pa){ var i = !FROZEN && LAB_INFO[pa.key]; return i ? i.k : ""; }
+function labKlar(pa){ var i = !FROZEN && labInfo(pa.key); return i ? i.k : ""; }
 function labGruppe(g){ var k = !FROZEN && LAB_GRUPPE_KLAR[g];
   return esc(g)+(k?' <span class="klar">· '+esc(k)+'</span>':''); }
 /* Die aufgeklappte Erklaerung. kl ist «hoch», «tief» oder leer - liegt der Wert ausserhalb,
@@ -2986,12 +2995,14 @@ function labGruppe(g){ var k = !FROZEN && LAB_GRUPPE_KLAR[g];
    sehen». Sie gehoeren zum Blatt und nicht zum Wert ueber die Jahre: was eine Aerztin am
    05.11. sagt, gilt fuer DIESE Messung. In die Arztkopie gehen sie nur mit dem
    Notiz-Schalter, wie die Notizen an den Messungen. */
+/* Wert unter der Nachweisgrenze: panel.lt = {Schluessel: true}, der Wert ist die Grenze. */
+function labLt(p, key){ return !!(p && p.lt && p.lt[key]); }
 function labNotiz(p, key){ var n = zeigeNotizen() && p && p.notes && p.notes[key];
   return n && String(n).trim() ? String(n) : ""; }
 function blattNotiz(p){ return zeigeNotizen() && p && p.note && String(p.note).trim()
   ? '<div class="blatt-notiz"><b>Notiz zum Blatt</b> · '+esc(p.note)+'</div>' : ""; }
 function labInfoBox(key, kl, notiz){
-  var i = LAB_INFO[key]; if((!i && !notiz) || FROZEN) return "";
+  var i = labInfo(key); if((!i && !notiz) || FROZEN) return "";
   return '<div class="bz-info">'
     + (notiz?'<p class="notiz"><b>Deine Notiz</b> · '+esc(notiz)+'</p>':'')
     + (!i ? '' : '<p><b>Was es misst</b> · '+esc(i.was)+'</p>'
@@ -3018,8 +3029,13 @@ function blattHtml(p, P){
          Datei und heisst «offen». Aus 9999 liesse sich nie «zu hoch» rechnen - das Sternchen
          schon. Ohne Markierung rechnet das Blatt wie bisher gegen den Referenzbereich. */
       var fl = (p.flags||{})[pa.key];
+      /* Unter der Nachweisgrenze (Entscheid Albrecht vom 09.12.2026): das Blatt sagt nur
+         «<5», keine Zahl. In der Datei steht dann die Grenze als Wert und panel.lt[key]=true.
+         Angezeigt wird «< 5», gefaerbt wird ohne Markierung des Blattes nicht - «unter 5»
+         ist weder hoch noch tief, wenn der Bereich bei 0 beginnt. */
+      var lt = labLt(p, pa.key);
       var kl = fl ? (fl==="high" ? "hoch" : (fl==="low" ? "tief" : ""))
-             : ref ? (v>ref[1] ? "hoch" : (v<ref[0] ? "tief" : "")) : "";
+             : lt ? "" : ref ? (v>ref[1] ? "hoch" : (v<ref[0] ? "tief" : "")) : "";
       var offen = ref && ref[1] >= 9999;
       /* Offen ist hoechstens EIN Wert je Blatt; der Schluessel traegt das Datum, sonst
          klappte «Alle Blätter» denselben Wert auf jedem Blatt zugleich auf. */
@@ -3033,7 +3049,7 @@ function blattHtml(p, P){
                   + name + (klar?'<span class="ii no-print">ⓘ</span>':'') + (nz?'<span class="nz" title="Notiz">✎</span>':'')
                   + (klar?'<span class="klar">'+esc(klar)+'</span>':'')+'</button>'
                 : name)+'</div>'
-        + '<div class="w '+kl+'">'+nf(v, Math.abs(v)>=100?0:1)+'</div>'
+        + '<div class="w '+kl+'">'+(lt?"&lt; ":"")+nf(v, Math.abs(v)>=100?0:1)+'</div>'
         + '<div class="r">'+(!ref?"—":offen?"ab "+nf(ref[0],1):nf(ref[0],1)+"–"+nf(ref[1],1))+'</div></div>'
         + (auf ? labInfoBox(pa.key, kl, nz) : '')
         + (FROZEN && nz ? '<div class="bz-notiz"><b>Notiz</b> · '+esc(nz)+'</div>' : '');
@@ -3091,7 +3107,7 @@ function akteLabor(){
   var mit = P.map(function(pa){
     var pts = PA.filter(function(p){ return p.values && p.values[pa.key]!=null; })
       .map(function(p){ return {iso:p.date, v:+p.values[pa.key], ref:(p.refs&&p.refs[pa.key])||pa.ref,
-        notiz:labNotiz(p, pa.key)}; })
+        notiz:labNotiz(p, pa.key), lt:labLt(p, pa.key)}; })
       .sort(function(a,b){ return a.iso<b.iso?-1:1; });
     return {pa:pa, pts:pts};
   }).filter(function(x){ return x.pts.length>=3; });
@@ -3111,7 +3127,7 @@ function akteLabor(){
       /* Ein offener Bereich (obere Grenze 9999, siehe blattHtml) ist kein Band - er streckte
          die Achse bis 9999 und drueckte die Kurve an den Boden. */
       {dez:1, zone:(le.ref && le.ref[1] < 9999 ? le.ref : null), schwellen:{voll:400}, textZeigen:true,
-       text:"Das grüne Band ist der Referenzbereich. Zuletzt "+nf(le.v,1)+(x.pa.unit?" "+x.pa.unit:"")+" am "+dmy(le.iso)+"."});
+       text:"Das grüne Band ist der Referenzbereich."+(pts.some(function(q){ return q.lt; })?" Hohle Punkte: unter der Nachweisgrenze.":"")+" Zuletzt "+(le.lt?"< ":"")+nf(le.v,1)+(x.pa.unit?" "+x.pa.unit:"")+" am "+dmy(le.iso)+"."});
   }
   if(alleW) return aktenRahmen({ k:"labor", bereich:"Labor", titel:"Alle Werte über die Jahre",
     untertitel:zahl(mit.length,"Wert","Werte")+" mit mindestens drei Messungen",
@@ -3130,8 +3146,8 @@ function akteLabor(){
     /* Bei EINEM Wert steht die Erklaerung offen unter dem Bild: hier ist dieser Wert die
        Frage, ein Tipp mehr waere ein Umweg. Hervorgehoben wird, wo der juengste Wert liegt. */
     links: chips + verlaufBild(cur)
-      + (LAB_INFO[cur.pa.key] && !FROZEN ? '<div class="info-frei">'+labInfoBox(cur.pa.key,
-          le.ref ? (le.v>le.ref[1] ? "hoch" : (le.v<le.ref[0] ? "tief" : "")) : "")+'</div>' : '')
+      + (labInfo(cur.pa.key) && !FROZEN ? '<div class="info-frei">'+labInfoBox(cur.pa.key,
+          le.ref && !le.lt ? (le.v>le.ref[1] ? "hoch" : (le.v<le.ref[0] ? "tief" : "")) : "")+'</div>' : '')
       /* Die Notizen zu diesem Wert von allen Blaettern, juengste oben - hier wird der Wert
          ueber die Jahre gelesen, also auch, was zu ihm je gesagt wurde. */
       + (function(){ var nn = cur.pts.filter(function(x){ return x.notiz; }).reverse();
@@ -3174,7 +3190,7 @@ function laborEdit(){
         + (pa.unit?' <i>'+esc(pa.unit)+'</i>':'')
         + (labKlar(pa)?'<span class="klar">'+esc(labKlar(pa))+'</span>':'')
         + (!nzAuf?'<button class="nplus" data-labnotiz="'+esc(pa.key)+'">+ Notiz</button>':'')+'</div>'
-        + '<input type="text" data-lab="'+esc(pa.key)+'" data-f="v" value="'+(vals[pa.key]!=null?esc(kf(vals[pa.key])):"")+'" placeholder="Wert">'
+        + '<input type="text" data-lab="'+esc(pa.key)+'" data-f="v" value="'+(vals[pa.key]!=null?(labLt(p,pa.key)?"&lt;":"")+esc(kf(vals[pa.key])):"")+'" placeholder="Wert">'
         + '<input type="text" data-lab="'+esc(pa.key)+'" data-f="lo" value="'+(r[0]!=null?esc(kf(r[0])):"")+'" placeholder="'+(vor[0]!=null?esc(kf(vor[0])):"Ref von")+'">'
         + '<span class="bis">–</span>'
         + '<input type="text" data-lab="'+esc(pa.key)+'" data-f="hi" value="'+(r[1]!=null?esc(kf(r[1])):"")+'" placeholder="'+(vor[1]!=null?esc(kf(vor[1])):"bis")+'">'
@@ -4737,7 +4753,14 @@ document.addEventListener("input", function(e){
   if(i.dataset.lab){
     var b = laborBlatt(), k = i.dataset.lab, v = num(i.value);
     b.values = b.values||{}; b.refs = b.refs||{};
-    if(i.dataset.f==="v"){ if(v==null) delete b.values[k]; else b.values[k] = v; return; }
+    if(i.dataset.f==="v"){
+      /* «<5» oder «≤0,2» heisst: unter der Nachweisgrenze, die Zahl ist die Grenze. */
+      var unter = /^\s*[<≤]/.test(i.value);
+      if(unter) v = num(i.value.replace(/^\s*[<≤]=?/, ""));
+      b.lt = b.lt||{};
+      if(unter && v!=null) b.lt[k] = true; else delete b.lt[k];
+      if(!Object.keys(b.lt).length) delete b.lt;
+      if(v==null) delete b.values[k]; else b.values[k] = v; return; }
     var r = b.refs[k] ? b.refs[k].slice() : [null,null];
     r[i.dataset.f==="lo" ? 0 : 1] = v;
     if(r[0]==null && r[1]==null) delete b.refs[k]; else b.refs[k] = r;
